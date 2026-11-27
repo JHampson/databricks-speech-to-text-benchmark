@@ -19,7 +19,7 @@ For each option and slice, [`02_benchmark.py`](../notebooks/02_benchmark.py):
 
 1. Sends **one warm-up request**, which isn't recorded, so scale-from-zero and cold caches don't count against anyone.
 2. Sends every file with **8 concurrent client threads**, using a serverless notebook in the same region.
-   Retries on 429 and 5xx with exponential backoff, up to six attempts.
+   Retries with exponential backoff, up to six attempts. **In the runs reported here, the client retried every error, including SAFETY `400`s.** That inflated Gemini 3.8 Flash's short-clip wall time (see [03](03-results.md#speed)). The notebook now retries only 429, 5xx, and timeouts.
 3. Records per-file latency, the batch wall time, and Gemini token usage.
 4. `ai_transcribe` runs as one `CREATE TABLE AS SELECT … ai_transcribe(content) FROM read_files(…)`.
    Databricks parallelizes it, so only batch wall time is recorded.
@@ -62,3 +62,4 @@ seek-back that libsndfile uses to finalize the header, so every file has `total_
 * **Broken:** anything that trusts the header. `soundfile.read` fails with `array is too big`, which hit
   (a) the CPU pyfunc endpoint and (b) the client-side chunking used for system.ai large-v3 on files over 30 s.
 * **Fix:** write audio to local disk (`/tmp`), then copy it to the volume. Validate with `soundfile.info(path).frames > 0`.
+* **Status:** [`00_prepare_data.py`](../notebooks/00_prepare_data.py) now applies this fix and asserts on the frame count. The original runs used audio written **before** the fix. The affected runs (large-v3 as shipped on long files, plus the Gemini 3.8 Flash and `ai_transcribe` reruns) were redone on a corrected copy (`audio_v2` / `reference_v2`, same clips). No other numbers depend on the header.

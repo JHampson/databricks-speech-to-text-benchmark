@@ -13,13 +13,18 @@
 # COMMAND ----------
 
 dbutils.widgets.text("hf_model", "openai/whisper-large-v3-turbo")  # also used for openai/whisper-large-v3 (tuned packaging)
-dbutils.widgets.text("model_name", "main.stt_benchmark.whisper_large_v3_turbo")
+dbutils.widgets.text("catalog", "main")
+dbutils.widgets.text("schema", "stt_benchmark")
+dbutils.widgets.text("model_name", "")  # blank = <catalog>.<schema>.<hf model name>, e.g. ...whisper_large_v3_turbo
 dbutils.widgets.text("device", "gpu")  # "gpu" -> fp16, batch 16; "cpu" -> fp32, batch 4
 HF_MODEL = dbutils.widgets.get("hf_model")
 ON_GPU = dbutils.widgets.get("device") == "gpu"
 dbutils.widgets.text("batch_size", "")  # chunks decoded per forward pass; large-v3 needs <= 4 on a 24 GB A10G with concurrent long files
 BATCH = int(dbutils.widgets.get("batch_size") or (16 if ON_GPU else 4))
-MODEL_NAME = dbutils.widgets.get("model_name")
+MODEL_NAME = dbutils.widgets.get("model_name") or (
+    f"{dbutils.widgets.get('catalog')}.{dbutils.widgets.get('schema')}."
+    + HF_MODEL.split("/")[-1].replace("-", "_").replace(".", "_"))
+print("Registering", HF_MODEL, "as", MODEL_NAME)
 
 # COMMAND ----------
 

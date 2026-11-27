@@ -4,27 +4,35 @@
 
 ## Inputs (measured November 27, 2026, AWS us-east-1 list price)
 
-| | Cost model | Cost |
-|---|---|---|
-| Gemini 3.1 Flash-Lite | pay per token: 25 audio tokens/s, ~178 output tokens/min | **$0.076 / audio hour** |
-| Gemini 3.8 Flash (promo rate) | pay per token | **$0.109 / audio hour** |
-| Gemini 3.8 Flash (after December 31, 2026) | pay per token, 2× rates | **$0.217 / audio hour** |
-| Whisper turbo · GPU_MEDIUM (1x A10G), always on | 20 DBU/hr × $0.07 × 24 h | **$33.60 / day** |
-| Whisper turbo · GPU_SMALL (1x T4), always on | 10.48 DBU/hr × $0.07 × 24 h | **$17.61 / day** (throughput still being measured) |
-| CPU Small, always on | 4 DBU/hr × $0.07 × 24 h | **$6.72 / day** (throughput still being measured) |
+| | Cost model | Long files (8.4 min) | Short clips (~7 s) |
+|---|---|---|---|
+| Gemini 3.1 Flash-Lite | pay per token, ~25 audio tokens/s | **$0.076 / audio hour** | $0.086 / audio hour |
+| Gemini 3.8 Flash (promo rate) | pay per token | $0.109 / audio hour | $0.120 / audio hour |
+| Gemini 3.8 Flash (after December 31, 2026) | pay per token, 2× rates | $0.217 / audio hour | $0.241 / audio hour |
+| Whisper turbo · GPU_MEDIUM (1x A10G), always on | 20 DBU/hr × $0.07 × 24 h = **$33.60/day** | 75× real time, so **~1,810 audio h/day capacity** | 24× real time, so **~570 audio h/day capacity** |
+| Whisper turbo · GPU_SMALL (1x T4), always on | 10.48 DBU/hr × $0.07 × 24 h = **$17.61/day** | 32×, so ~760 audio h/day | 15×, so ~360 audio h/day |
+| CPU Small, always on | 4 DBU/hr × $0.07 × 24 h = **$6.72/day** | not cost-effective: 0.1–1.8× real time (see [03](03-results.md#stopped-or-not-run)) | same |
+
+Short clips are slower on Whisper because every request pays the decoder start-up cost, and one replica processes one request at a time.
 
 Break-even audio hours per day = endpoint cost per day ÷ Gemini cost per audio hour.
+**Required utilization** = break-even ÷ capacity. That's how busy the endpoint must be to beat pay-per-token.
 
 ## Answer: audio hours per day to break even (always-on endpoint)
 
-| Endpoint (24×7) | vs Flash-Lite | vs 3.8 Flash (promo) | vs 3.8 Flash (after promo) | Endpoint capacity |
+| Endpoint (24×7) | Workload | vs Flash-Lite | vs 3.8 Flash (promo) | vs 3.8 Flash (after promo) |
 |---|---|---|---|---|
-| **A10G** ($33.60/day) | **~440 h/day** | ~310 h/day | ~155 h/day | ~1,800 h/day (75× real time) |
-| **T4** ($17.61/day) | ~230 h/day | ~160 h/day | ~80 h/day | *pending* |
-| **CPU Small** ($6.72/day) | ~90 h/day | ~60 h/day | ~30 h/day | *pending* (may not keep up) |
+| **A10G** ($33.60/day) | long files | **~440 h/day · 24% busy** | ~310 h/day · 17% | ~155 h/day · 9% |
+| **A10G** | short clips | **~390 h/day · 69% busy** | ~280 h/day · 49% | ~140 h/day · 25% |
+| **T4** ($17.61/day) | long files | ~230 h/day · 30% busy | ~160 h/day · 21% | ~80 h/day · 11% |
+| **T4** | short clips | ~205 h/day · **57% busy** | ~145 h/day · 41% | ~75 h/day · 20% |
+| **CPU Small** ($6.72/day) | n/a | can't reach break-even: at ≤1.8× real time it tops out at ~43 audio h/day | n/a | n/a |
 
-Put another way, an always-on A10G only beats Flash-Lite once it's **about 25% utilized** (440 of 1,800 possible audio hours a day).
-That's roughly 13,000 audio hours a month, or about 18 agents in a contact centre transcribing every minute of every 24-hour day.
+**The workload shape matters as much as the volume.** On long recordings, an always-on A10G beats Flash-Lite once it's about a quarter busy.
+On short request-style clips, it must be **about 65–70% busy**, close to its ceiling. On short clips, the T4 needs less utilization than the A10G (57% vs 69%),
+because its lower price outweighs its lower throughput.
+
+In absolute terms, ~440 audio hours a day is about 13,000 a month. That's the same as about 18 audio streams transcribed continuously, 24 hours a day.
 
 ```mermaid
 ---
@@ -48,20 +56,20 @@ xychart-beta
 
 ![Break-even chart](img/break-even-0.png)
 
-*Where a Gemini line crosses a flat endpoint line is the break-even point.*
+*Gemini lines use long-file token rates (short clips are about 10% higher). Where a Gemini line crosses a flat endpoint line is the break-even point.*
 
 ## If you don't run the endpoint 24×7
 
 Most batch workloads don't need an always-on endpoint. If you start it for a nightly window, or rely on scale-to-zero,
 the question becomes **how much audio you feed it per hour it's up**:
 
-| To beat… | Feed an A10G at least | (it can do ~75) |
+| To beat… | Feed an A10G at least… (long files, max ~75) | …or (short clips, max ~24) |
 |---|---|---|
-| Gemini 3.1 Flash-Lite | **18 audio hours per uptime hour** | 25% busy |
-| Gemini 3.8 Flash (promo) | 13 audio hours per uptime hour | 17% busy |
-| Gemini 3.8 Flash (after promo) | 6.4 audio hours per uptime hour | 9% busy |
+| Gemini 3.1 Flash-Lite | **18 audio hours per uptime hour** (24% busy) | **16 audio hours per uptime hour** (69% busy) |
+| Gemini 3.8 Flash (promo) | 13 per uptime hour (17%) | 12 per uptime hour (49%) |
+| Gemini 3.8 Flash (after promo) | 6.4 per uptime hour (9%) | 5.8 per uptime hour (25%) |
 
-So a nightly job that pushes 500 hours of call recordings through one A10G takes about 7 hours and costs about **$9.30**.
+So a nightly job that pushes 500 hours of long call recordings through one A10G takes about 7 hours and costs about **$9.30**.
 The same audio through Flash-Lite costs about **$38**. A trickle of 20 hours a day on an always-on endpoint costs $33.60 a day,
 against **$1.50** on Flash-Lite.
 
@@ -69,13 +77,14 @@ against **$1.50** on Flash-Lite.
 flowchart TD
     A[How much audio per day?] --> B{"Over ~150–440 h/day,<br/>or large nightly batches?"}
     B -- "No: bursty or low volume" --> C["Pay per use:<br/>ai_transcribe or Gemini Flash-Lite"]
-    B -- Yes --> D{"Can you keep a GPU<br/>over 25% busy while it's up?"}
+    B -- Yes --> D{"Can you keep a GPU busy while it's up?<br/>(over 25% for long files,<br/>over 70% for short clips)"}
     D -- Yes --> E["Whisper turbo on Model Serving<br/>(~$0.02/audio h when busy)"]
     D -- "No: spiky traffic" --> F["Pay per use, or Whisper with<br/>scale-to-zero plus a batch window"]
 ```
 
 ## Caveats
 * Cold start: scale-to-zero GPU endpoints take minutes to wake up, so they suit batch windows, not interactive requests.
-* `ai_transcribe` isn't on the chart yet. Its per-unit price isn't published and the billing data is still landing.
-* Gemini 3.8 Flash promo pricing ends December 31, 2026. After that, its break-even against an A10G halves to about 155 h/day.
+* `ai_transcribe` isn't on the chart. It has no published per-unit price (Beta), and its billing hadn't been attributed when this was written.
+* Gemini 3.8 Flash promo pricing ends December 31, 2026. After that, its break-even against an A10G halves (about 155 h/day on long files, 140 on short clips).
+* Whisper capacity is measured on one replica at 8 concurrent requests, on LibriSpeech.
 * List prices only. Committed-use discounts change the absolute numbers but not the shape.

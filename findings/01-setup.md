@@ -24,7 +24,7 @@ The notebooks are in [`../notebooks`](../notebooks) and run as serverless notebo
 | `whisper_v3_tuned` | Same large-v3 weights, re-packaged with fp16 + batched 30 s chunking | Model Serving, GPU_MEDIUM (1x A10G) | Per GPU-hour (20 DBU/hr) |
 | `whisper_turbo` | `openai/whisper-large-v3-turbo`, fp16 + batched 30 s chunking | Model Serving, GPU_MEDIUM (1x A10G) | Per GPU-hour (20 DBU/hr) |
 | `whisper_turbo_t4` | Same turbo model | Model Serving, GPU_SMALL (1x T4) | Per GPU-hour (10.48 DBU/hr) |
-| `distil_small_cpu` | `distil-whisper/distil-small.en` (166M), fp32 + chunking | Model Serving, CPU Small (4 concurrency) | Per concurrency-hour (4 DBU/hr) |
+| `distil_small_cpu` | `distil-whisper/distil-small.en` (166M), fp32 + chunking | Model Serving, CPU Small (4 concurrency) | Per concurrency-hour (4 DBU/hr). **Stopped: not cost-effective**, see [03](03-results.md#stopped-or-not-run). |
 
 All Model Serving endpoints use workload size **Small**, with scale-to-zero enabled.
 

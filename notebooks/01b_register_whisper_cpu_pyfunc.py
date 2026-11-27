@@ -13,9 +13,14 @@
 # COMMAND ----------
 
 dbutils.widgets.text("hf_model", "distil-whisper/distil-small.en")
-dbutils.widgets.text("model_name", "main.stt_benchmark.distil_whisper_small_en_cpu")
+dbutils.widgets.text("catalog", "main")
+dbutils.widgets.text("schema", "stt_benchmark")
+dbutils.widgets.text("volume", "audio")
+dbutils.widgets.text("model_name", "")  # blank = <catalog>.<schema>.<hf model name>_cpu
 HF_MODEL = dbutils.widgets.get("hf_model")
-MODEL_NAME = dbutils.widgets.get("model_name")
+CAT, SCH, VOLNAME = (dbutils.widgets.get(k) for k in ("catalog", "schema", "volume"))
+MODEL_NAME = dbutils.widgets.get("model_name") or (
+    f"{CAT}.{SCH}." + HF_MODEL.split("/")[-1].replace("-", "_").replace(".", "_") + "_cpu")
 
 # COMMAND ----------
 
@@ -73,8 +78,7 @@ class WhisperCPU(mlflow.pyfunc.PythonModel):
 
 # Self-test the wrapper on a real FLAC from the benchmark volume BEFORE registering it
 import base64, glob, types
-dbutils.widgets.text("test_audio_glob", "/Volumes/main/stt_benchmark/audio/short/test-clean/*.flac")
-flac = sorted(glob.glob(dbutils.widgets.get("test_audio_glob")))[0]
+flac = sorted(glob.glob(f"/Volumes/{CAT}/{SCH}/{VOLNAME}/short/test-clean/*.flac"))[0]
 probe = WhisperCPU()
 probe.load_context(types.SimpleNamespace(artifacts={"model": local_dir}))
 text = probe.predict(None, [base64.b64encode(open(flac, "rb").read()).decode()])

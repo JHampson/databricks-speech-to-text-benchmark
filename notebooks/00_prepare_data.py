@@ -13,6 +13,7 @@
 dbutils.widgets.text("catalog", "main")
 dbutils.widgets.text("schema", "stt_benchmark")
 dbutils.widgets.text("volume", "audio")
+dbutils.widgets.text("reference_table", "reference")
 dbutils.widgets.text("n_short_per_subset", "100")
 dbutils.widgets.text("n_long", "10")
 
@@ -101,6 +102,7 @@ for ch in longest:
 # COMMAND ----------
 
 df = spark.createDataFrame(rows, "id string, form string, subset string, path string, duration_s double, reference string")
-df.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{CATALOG}.{SCHEMA}.reference")
+REF = dbutils.widgets.get("reference_table")
+df.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{CATALOG}.{SCHEMA}.{REF}")
 display(spark.sql(f"""SELECT form, subset, count(*) n, round(sum(duration_s)/60,1) minutes, round(avg(duration_s),1) avg_s
-                       FROM {CATALOG}.{SCHEMA}.reference GROUP BY ALL ORDER BY ALL"""))
+                       FROM {CATALOG}.{SCHEMA}.{REF} GROUP BY ALL ORDER BY ALL"""))

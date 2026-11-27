@@ -2,7 +2,7 @@
 
 [`04_concurrency_sweep.py`](../notebooks/04_concurrency_sweep.py) sent short LibriSpeech clips (~7 s average) at
 1 → 64 concurrent requests from one serverless notebook. There were **no client retries**, so throttling would show up as errors.
-Each level used max(32, 4 × concurrency) requests.
+Each level used max(32, 4 × concurrency) requests, which is 576 per method.
 
 ## Results
 
@@ -15,10 +15,10 @@ Each level used max(32, 4 × concurrency) requests.
 | 16 | 18.2 | 0.9 s | 5.8 | 2.1 s | 3.5 | 5.0 s | 2.0 | 8.8 s |
 | 32 | 29.4 | 4.0 s | 11.2 | 10.1 s | 3.1 | 39 s | 2.0 | 60 s |
 | 64 | **30.8** | 7.6 s | 10.6 | 20.4 s | 3.3 | 74 s | 2.0 | 122 s |
-| **Errors** | **0 / 608** | | 51 / 608, all **SAFETY** | | **0 / 608** | | **0 / 608** | |
+| **Errors** | **0 / 576** | | 51 / 576 (8.9%), all **SAFETY** | | **0 / 576** | | **0 / 576** | |
 | **Peak audio throughput** | **~220× real time** | | ~83× | | ~25× | | ~15× | |
 
-`ai_transcribe` (batch, no concurrency setting): **200 files → 41× real time (5.7 files/s); 1,000 files → 99× (13.6 files/s), 0 errors.**
+`ai_transcribe` (batch, no concurrency setting): **200 files → 41–45× real time (5.7–6.2 files/s); 1,000 files → 99–140× (13.6–19.2 files/s), 0 errors**, across two runs.
 Databricks fans the work out, so bigger batches get more parallelism with no tuning.
 
 ```mermaid
@@ -72,19 +72,19 @@ The custom MLflow endpoint processes one request at a time and doesn't batch acr
 Turbo on an A10G has the **lowest single-request latency of anything tested (0.31 s p50)**, but p95 passes 5 s at about 16 in-flight requests.
 
 * **Capacity per A10G replica** is about 3.3 short clips per second, or about 25 seconds of audio per second.
-  That's enough for **about 20 live audio streams** sent in near-real-time chunks, or about 1,800 audio hours a day in batch.
+  That's enough for **about 20 live audio streams** sent in near-real-time chunks, or about 570 audio hours a day of short clips. On long files, where batched chunking helps, it's about 1,800 a day (75× real time, from [03](03-results.md)).
 * **To serve more, add replicas.** Workload size *Medium* or *Large*, or more provisioned concurrency, multiplies throughput and cost linearly.
-  (The Medium-size scale-out test wasn't run. Scaling the endpoint was held for confirmation.)
+  Linear scale-out is expected but **wasn't measured**. The multi-replica test is listed under [Stopped or not run](03-results.md#stopped-or-not-run).
 * **Faster per replica:** cross-request batching (a custom pyfunc that micro-batches), or an optimized runtime such as faster-whisper/CTranslate2.
 
 **Gemini scales elastically.** Flash-Lite throughput grows almost linearly to 16–32 concurrent requests and levels off at about 30 req/s (~220× real time).
 That level-off is probably the single-notebook client, not the service: there were **zero 429s at 64 concurrent requests**, so this is a lower bound on capacity.
 Above 16 concurrent requests, p95 rises from about 1 s to 4–8 s. For guaranteed capacity at higher volume, use Unity AI Gateway rate limits per team and consider provisioned throughput.
 
-**3.8 Flash is slower and less predictable under load.** Its throughput is about a third of Flash-Lite's, and SAFETY blocks hit 8% of this clip set.
+**3.8 Flash is slower and less predictable under load.** Its throughput is about a third of Flash-Lite's, and SAFETY blocks hit 8.9% of requests (51 of 576).
 The sweep cycles the same clips, so the blocked ones repeat.
 
-**`ai_transcribe` scales with batch size, not threads.** Going from 200 to 1,000 files raised throughput from 41× to 99× real time with zero errors.
+**`ai_transcribe` scales with batch size, not threads.** Going from 200 to 1,000 files raised throughput from about 43× to 99–140× real time (two runs) with zero errors. The 1,000-file batch repeats each of the 200 clips five times.
 For backfills, give it the whole table in one statement instead of looping.
 
 ## Rule-of-thumb sizing

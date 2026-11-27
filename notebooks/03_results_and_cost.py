@@ -1,8 +1,8 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 03 · Results, throughput, and cost per audio hour
-# MAGIC * **Accuracy**: corpus-level WER after Whisper's English text normalizer.
-# MAGIC * **Throughput**: RTFx = seconds of audio processed per wall-clock second, at the concurrency used in 02.
+# MAGIC * **Accuracy**: corpus-level WER after Whisper's English text normalizer, reported two ways: over transcribed files only, and over all files with failures scored as 100% wrong.
+# MAGIC * **Throughput**: RTFx = seconds of audio *successfully transcribed* per wall-clock second, at the concurrency used in 02.
 # MAGIC * **Cost**:
 # MAGIC   * Whisper on GPU serving is billed per instance-hour, whether busy or idle. Cost per audio hour = $/hr ÷ sustained RTFx.
 # MAGIC   * Gemini is billed per token, so cost = tokens × list price.
@@ -37,15 +37,27 @@ import jiwer, pandas as pd
 
 p = spark.table(f"{FQ}.predictions").toPandas()
 runs = spark.table(f"{FQ}.runs").toPandas()
-# keep the latest run of each method/form
+# Keep the latest run of each method/form, and only the predictions written by that same run (match on run_ts),
+# so a partial rerun can never mix with an older run's predictions.
 latest = runs.sort_values("start_utc").groupby(["method", "form"]).tail(1)
-p = p.merge(latest[["method", "form"]], on=["method", "form"]).sort_values("run_ts").groupby(["method", "id"]).tail(1)
+p = p.merge(latest[["method", "form", "run_ts"]], on=["method", "form", "run_ts"])
+
+def corpus_wer(g, failures_as_errors):
+    """Corpus WER. failures_as_errors=True scores each failed or blocked file as 100% wrong (all reference words deleted)."""
+    ok = g[g.ok]
+    errors = sum(jiwer.process_words(r, h).wer * len(r.split()) for r, h in zip(ok.ref_norm, ok.hyp_norm))
+    words = ok.ref_norm.str.split().str.len().sum()
+    if failures_as_errors:
+        failed_words = g[~g.ok].ref_norm.str.split().str.len().sum()
+        errors, words = errors + failed_words, words + failed_words
+    return round(100 * errors / words, 2) if words else None
 
 acc = []
 for (m, f, s), g in p.groupby(["method", "form", "subset"]):
     ok = g[g.ok]
     acc.append({"method": m, "form": f, "subset": s, "n": len(g), "failed": int((~g.ok).sum()),
-                "wer_pct": round(100 * jiwer.wer(list(ok.ref_norm), list(ok.hyp_norm)), 2),
+                "wer_pct_transcribed": corpus_wer(g, False),     # failures excluded
+                "wer_pct_all_files": corpus_wer(g, True),        # failures scored as 100% wrong
                 "p50_latency_s": round(ok.latency_s.median(), 2) if ok.latency_s.notna().any() else None,
                 "p95_latency_s": round(ok.latency_s.quantile(0.95), 2) if ok.latency_s.notna().any() else None})
 acc = pd.DataFrame(acc)
@@ -63,18 +75,23 @@ def token_cost(method, g):
 cost = []
 for _, r in latest.iterrows():
     g = p[(p.method == r.method) & (p.form == r.form)]
-    audio_hr = r.audio_s / 3600
-    rtfx = r.audio_s / r.wall_s
-    row = {"method": r.method, "form": r.form, "audio_min": round(r.audio_s / 60, 1), "wall_s": round(r.wall_s, 1),
-           "rtfx": round(rtfx, 1), "concurrency": r.concurrency}
+    # Count only audio that was actually transcribed. Failed or blocked files consume wall time but deliver nothing.
+    ok_audio_s = g[g.ok].duration_s.sum()
+    audio_hr = ok_audio_s / 3600
+    rtfx = ok_audio_s / r.wall_s
+    row = {"method": r.method, "form": r.form, "audio_min": round(r.audio_s / 60, 1),
+           "transcribed_min": round(ok_audio_s / 60, 1), "wall_s": round(r.wall_s, 1),
+           "rtfx_transcribed": round(rtfx, 1), "concurrency": r.concurrency}
+    if ok_audio_s == 0:
+        row["basis"] = "no successful transcriptions"; cost.append(row); continue
     if r.method in GPU:
         gpu, usd_hr = GPU[r.method]
         row["usd_per_audio_hr"] = round(usd_hr / rtfx, 4)           # 1 GPU fully utilised at measured throughput
         row["basis"] = f"1x {gpu} @ ${usd_hr:.2f}/hr ÷ RTFx"
     elif r.method.startswith("gemini"):
         row["usd_per_audio_hr"] = round(token_cost(r.method, g) / audio_hr, 4)
-        row["prompt_tokens_per_s"] = round(g.prompt_tokens.sum() / g.duration_s.sum(), 1)
-        row["out_tokens_per_audio_min"] = round(g.completion_tokens.sum() / (g.duration_s.sum() / 60), 1)
+        row["prompt_tokens_per_s"] = round(g.prompt_tokens.sum() / ok_audio_s, 1)
+        row["out_tokens_per_audio_min"] = round(g.completion_tokens.sum() / (ok_audio_s / 60), 1)
         row["basis"] = "tokens × list price"
     else:
         row["basis"] = "system.billing.usage (below)"

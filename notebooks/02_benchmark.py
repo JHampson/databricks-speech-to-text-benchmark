@@ -19,8 +19,11 @@
 
 dbutils.widgets.text("catalog", "main")
 dbutils.widgets.text("schema", "stt_benchmark")
+dbutils.widgets.text("volume", "audio")
+dbutils.widgets.text("reference_table", "reference")
 dbutils.widgets.text("methods", "whisper_v3,whisper_v3_tuned,whisper_turbo,gemini_flash,gemini_flash_lite,ai_transcribe")
 dbutils.widgets.text("long_limit", "whisper_v3:2")  # cap long files for slow methods, e.g. "whisper_v3:2"
+dbutils.widgets.text("short_limit", "")  # cap short clips for slow methods, e.g. "distil_small_cpu:20"
 dbutils.widgets.text("concurrency", "8")
 dbutils.widgets.text("forms", "short,long")
 dbutils.widgets.text("whisper_v3_endpoint", "stt-whisper-large-v3")
@@ -32,11 +35,14 @@ dbutils.widgets.text("gemini_flash_endpoint", "databricks-gemini-3-8-flash")
 dbutils.widgets.text("gemini_flash_lite_endpoint", "databricks-gemini-3-1-flash-lite")
 
 FQ = f"{dbutils.widgets.get('catalog')}.{dbutils.widgets.get('schema')}"
+REF = dbutils.widgets.get("reference_table")
+VOL = f"/Volumes/{dbutils.widgets.get('catalog')}/{dbutils.widgets.get('schema')}/{dbutils.widgets.get('volume')}"
 METHODS = [m.strip() for m in dbutils.widgets.get("methods").split(",") if m.strip()]
 CONCURRENCY = int(dbutils.widgets.get("concurrency"))
 FORMS = [f for f in dbutils.widgets.get("forms").split(",") if f]
 ENDPOINTS = {m: dbutils.widgets.get(f"{m}_endpoint") for m in ["whisper_v3", "whisper_v3_tuned", "whisper_turbo", "whisper_turbo_t4", "distil_small_cpu", "gemini_flash", "gemini_flash_lite"]}
 LONG_LIMIT = {k: int(v) for k, v in (x.split(":") for x in dbutils.widgets.get("long_limit").split(",") if ":" in x)}
+SHORT_LIMIT = {k: int(v) for k, v in (x.split(":") for x in dbutils.widgets.get("short_limit").split(",") if ":" in x)}
 
 # COMMAND ----------
 
@@ -45,15 +51,23 @@ from databricks.sdk import WorkspaceClient
 
 from databricks.sdk.config import Config
 w = WorkspaceClient(config=Config(http_timeout_seconds=900))
-refs = spark.table(f"{FQ}.reference").toPandas()
+refs = spark.table(f"{FQ}.{REF}").toPandas()
+
+RETRYABLE = ("429", "RESOURCE_EXHAUSTED", "REQUEST_LIMIT_EXCEEDED", "TEMPORARILY_UNAVAILABLE",
+             "500", "502", "503", "504", "INTERNAL_ERROR", "timed out", "Timeout")
+
+def is_retryable(e):
+    """Retry only throttling, 5xx, and timeouts. 4xx errors such as SAFETY blocks or bad input fail fast."""
+    msg = f"{getattr(e, 'error_code', '')} {e}"
+    return "BAD_REQUEST" not in msg and "INVALID_PARAMETER" not in msg and any(k in msg for k in RETRYABLE)
 
 def invoke(endpoint, body, retries=6):
-    """POST to a serving endpoint with exponential backoff on throttling / transient errors."""
+    """POST to a serving endpoint with exponential backoff on throttling and transient errors only."""
     for attempt in range(retries):
         try:
             return w.api_client.do("POST", f"/serving-endpoints/{endpoint}/invocations", body=body), attempt
-        except Exception as e:  # 429 / 5xx / cold start
-            if attempt == retries - 1:
+        except Exception as e:
+            if attempt == retries - 1 or not is_retryable(e):
                 raise
             time.sleep(min(60, 2 ** attempt + random.random()))
 
@@ -139,7 +153,11 @@ def timed(fn, row):
 
 def subset_rows(method, form):
     r = refs[refs.form == form].sort_values("id")
-    return r.head(LONG_LIMIT[method]) if form == "long" and method in LONG_LIMIT else r
+    limit = (LONG_LIMIT if form == "long" else SHORT_LIMIT).get(method)
+    if not limit:
+        return r
+    # short: a fixed random sample across both subsets; long: the first N files
+    return r.sample(limit, random_state=7).sort_values("id") if form == "short" else r.head(limit)
 
 def run_endpoint_method(method, form):
     rows = list(subset_rows(method, form).itertuples())
@@ -155,8 +173,8 @@ def run_ai_transcribe(form):
     spark.sql(f"""
       CREATE OR REPLACE TABLE {FQ}._ai_transcribe_tmp AS
       SELECT r.id, ai_transcribe(f.content) AS result
-      FROM {FQ}.reference r
-      JOIN read_files('/Volumes/{FQ.replace('.', '/')}/audio/{form}/', format => 'binaryFile', recursiveFileLookup => true) f
+      FROM {FQ}.{REF} r
+      JOIN read_files('{VOL}/{form}/', format => 'binaryFile', recursiveFileLookup => true) f
         ON f.path = concat('dbfs:', r.path)
       WHERE r.form = '{form}'""")
     wall = time.perf_counter() - t0

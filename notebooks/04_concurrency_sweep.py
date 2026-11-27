@@ -15,11 +15,15 @@
 
 dbutils.widgets.text("catalog", "main")
 dbutils.widgets.text("schema", "stt_benchmark")
+dbutils.widgets.text("volume", "audio")
+dbutils.widgets.text("reference_table", "reference")
 dbutils.widgets.text("methods", "gemini_flash_lite,gemini_flash,whisper_turbo,whisper_turbo_t4")
 dbutils.widgets.text("levels", "1,2,4,8,16,32,64")
-dbutils.widgets.text("requests_per_level", "4")  # requests = max(32, level * this)
+dbutils.widgets.text("requests_per_level", "4")  # requests = max(32, level * this); defaults send 576 per method
 dbutils.widgets.text("ai_transcribe_multipliers", "1,5")
 FQ = f"{dbutils.widgets.get('catalog')}.{dbutils.widgets.get('schema')}"
+REF = dbutils.widgets.get("reference_table")
+VOL = f"/Volumes/{dbutils.widgets.get('catalog')}/{dbutils.widgets.get('schema')}/{dbutils.widgets.get('volume')}"
 METHODS = [m for m in dbutils.widgets.get("methods").split(",") if m]
 LEVELS = [int(x) for x in dbutils.widgets.get("levels").split(",")]
 PER_LEVEL = int(dbutils.widgets.get("requests_per_level"))
@@ -40,7 +44,7 @@ from databricks.sdk.config import Config
 
 # retry_timeout_seconds keeps the SDK from silently retrying 429s; we want to see them.
 w = WorkspaceClient(config=Config(http_timeout_seconds=300, retry_timeout_seconds=1))
-clips = spark.table(f"{FQ}.reference").where("form = 'short'").orderBy("id").toPandas()
+clips = spark.table(f"{FQ}.{REF}").where("form = 'short'").orderBy("id").toPandas()
 B64 = {r.id: base64.b64encode(open(r.path, "rb").read()).decode() for r in clips.itertuples()}
 DUR = dict(zip(clips.id, clips.duration_s))
 
@@ -93,8 +97,8 @@ for mult in AIT_MULT:
     spark.sql(f"""
       CREATE OR REPLACE TABLE {FQ}._ait_scale AS
       SELECT r.id, k, ai_transcribe(f.content) AS result
-      FROM {FQ}.reference r
-      JOIN read_files('/Volumes/{FQ.replace('.', '/')}/audio/short/', format => 'binaryFile', recursiveFileLookup => true) f
+      FROM {FQ}.{REF} r
+      JOIN read_files('{VOL}/short/', format => 'binaryFile', recursiveFileLookup => true) f
         ON f.path = concat('dbfs:', r.path)
       CROSS JOIN (SELECT explode(sequence(1, {mult})) AS k)
       WHERE r.form = 'short'""")
